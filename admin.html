@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>لوحة الأدمن - عرض البيانات</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; font-family: 'Segoe UI', Tahoma, sans-serif; }
+    body { background: #f5f7fa; padding: 20px; direction: rtl; }
+    .container { max-width: 1000px; margin: auto; background: white; border-radius: 15px; padding: 20px; box-shadow: 0 5px 20px rgba(0,0,0,0.1); }
+    .header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px; padding-bottom: 15px; border-bottom: 2px solid #eee; flex-wrap: wrap; gap: 10px; }
+    .header h1 { color: #667eea; font-size: 1.5rem; }
+    .search { width: 100%; padding: 12px; border: 2px solid #e0e0e0; border-radius: 10px; margin-bottom: 15px; font-size: 1rem; }
+    .table-wrap { overflow-x: auto; border-radius: 10px; box-shadow: 0 2px 10px rgba(0,0,0,0.05); }
+    table { width: 100%; border-collapse: collapse; min-width: 700px; }
+    th, td { padding: 12px 10px; text-align: right; border-bottom: 1px solid #eee; font-size: 0.9rem; }
+    th { background: #667eea; color: white; font-weight: 600; position: sticky; top: 0; }
+    tr:hover { background: #f8f9ff; }
+    .password-cell { font-family: monospace; background: #fff3cd; padding: 5px 10px; border-radius: 5px; font-size: 0.85rem; }
+    .country-flag { font-size: 1.2rem; }
+    .loading { text-align: center; padding: 30px; color: #666; }
+    .message { padding: 12px; border-radius: 8px; margin-bottom: 15px; text-align: center; display: none; }
+    .message.success { background: #d4edda; color: #155724; }
+    .message.error { background: #f8d7da; color: #721c24; }
+    .stats { display: flex; gap: 10px; margin-bottom: 15px; flex-wrap: wrap; }
+    .stat { background: #667eea; color: white; padding: 10px 20px; border-radius: 10px; text-align: center; min-width: 120px; }
+    .stat h3 { font-size: 1.5rem; margin: 5px 0; }
+    .stat p { font-size: 0.85rem; opacity: 0.9; }
+    .refresh { background: #28a745; color: white; border: none; padding: 10px 20px; border-radius: 8px; cursor: pointer; font-size: 0.9rem; }
+    .refresh:hover { background: #218838; }
+    @media (max-width: 600px) {
+      th, td { padding: 8px 5px; font-size: 0.8rem; }
+      .header { flex-direction: column; align-items: flex-start; }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="header">
+      <h1>📋 لوحة الأدمن - جميع البيانات</h1>
+      <button class="refresh" id="refreshBtn">🔄 تحديث البيانات</button>
+    </div>
+
+    <div id="message" class="message"></div>
+
+    <div class="stats">
+      <div class="stat">
+        <h3 id="totalUsers">0</h3>
+        <p>إجمالي المسجلين</p>
+      </div>
+      <div class="stat">
+        <h3 id="todayCount">0</h3>
+        <p>سجلوا اليوم</p>
+      </div>
+    </div>
+
+    <input type="text" id="searchInput" class="search" placeholder="🔍 بحث بالاسم، اسم المستخدم، الهاتف، أو البلد...">
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>#</th>
+            <th>الاسم الكامل</th>
+            <th>اسم المستخدم</th>
+            <th>الهاتف</th>
+            <th>البلد</th>
+            <th>🔓 كلمة المرور</th>
+            <th>تاريخ التسجيل</th>
+          </tr>
+        </thead>
+        <tbody id="tableBody">
+          <tr><td colspan="7" class="loading">⏳ جاري تحميل البيانات من Firebase...</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <script type="module">
+    import { db } from './firebase-config.js';
+    import { collection, getDocs, query, orderBy } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js";
+
+    const tableBody = document.getElementById('tableBody');
+    const totalUsersEl = document.getElementById('totalUsers');
+    const todayCountEl = document.getElementById('todayCount');
+    const searchInput = document.getElementById('searchInput');
+    const refreshBtn = document.getElementById('refreshBtn');
+    const message = document.getElementById('message');
+
+    let allUsers = [];
+
+    function showMessage(text, type) {
+      message.textContent = text;
+      message.className = `message ${type}`;
+      message.style.display = 'block';
+      setTimeout(() => message.style.display = 'none', 4000);
+    }
+
+    function formatDate(ts) {
+      if (!ts) return '-';
+      try {
+        const d = ts.toDate ? ts.toDate() : new Date(ts);
+        return d.toLocaleDateString('ar-EG', { year:'numeric', month:'short', day:'numeric', hour:'2-digit', minute:'2-digit' });
+      } catch { return '-'; }
+    }
+
+    function getCountry(code) {
+      const map = {
+        'saudi':'🇸🇦 السعودية','egypt':'🇪🇬 مصر','uae':'🇦🇪 الإمارات',
+        'kuwait':'🇰🇼 الكويت','qatar':'🇶🇦 قطر','bahrain':'🇧🇭 البحرين',
+        'oman':'🇴🇲 عمان','jordan':'🇯🇴 الأردن','other':'🌍 أخرى'
+      };
+      return map[code] || code || '-';
+    }
+
+    async function loadUsers() {
+      try {
+        showMessage('⏳ جاري جلب البيانات...', 'success');
+        tableBody.innerHTML = '<tr><td colspan="7" class="loading">⏳ تحميل...</td></tr>';
+        
+        // جلب جميع المستخدمين (بدون ترتيب لتجنب مشكلة الـ Index)
+        const snapshot = await getDocs(collection(db, 'users'));
+        
+        allUsers = [];
+        snapshot.forEach(doc => {
+          allUsers.push({ id: doc.id, ...doc.data() });
+        });
+
+        // ترتيب عكسي حسب وقت الإنشاء (تقريبي)
+        allUsers.sort((a, b) => {
+          const aTime = a.createdAt?.toDate?.() || new Date(a.createdAt) || new Date(0);
+          const bTime = b.createdAt?.toDate?.() || new Date(b.createdAt) || new Date(0);
+          return bTime - aTime;
+        });
+
+        updateStats();
+        renderTable(allUsers);
+        showMessage(`✅ تم عرض ${allUsers.length} مستخدم`, 'success');
+
+      } catch (error) {
+        console.error('Error:', error);
+        showMessage(`❌ خطأ في جلب البيانات: ${error.message}`, 'error');
+        tableBody.innerHTML = `<tr><td colspan="7" style="text-align:center;color:red;">⚠️ ${error.message || 'فشل التحميل'}</td></tr>`;
+      }
+    }
+
+    function updateStats() {
+      totalUsersEl.textContent = allUsers.length;
+      const today = new Date();
+      today.setHours(0,0,0,0);
+      const count = allUsers.filter(u => {
+        const d = u.createdAt?.toDate?.() || new Date(u.createdAt);
+        if (!d || isNaN(d)) return false;
+        d.setHours(0,0,0,0);
+        return d.getTime() === today.getTime();
+      });
+      todayCountEl.textContent = count.length;
+    }
+
+    function renderTable(users) {
+      if (!users.length) {
+        tableBody.innerHTML = '<tr><td colspan="7" style="text-align:center;color:#666;">📭 لا توجد بيانات</td></tr>';
+        return;
+      }
+
+      tableBody.innerHTML = users.map((u, i) => `
+        <tr>
+          <td>${i + 1}</td>
+          <td><strong>${u.fullName || '-'}</strong></td>
+          <td style="color:#667eea;font-weight:500;">@${u.username || '-'}</td>
+          <td dir="ltr" style="text-align:right;">${u.phone || '-'}</td>
+          <td><span class="country-flag">${getCountry(u.country)}</span></td>
+          <td><span class="password-cell" title="كلمة المرور كما أدخلها المستخدم">${u.password || '-'}</span></td>
+          <td style="font-size:0.8rem;color:#666;">${formatDate(u.createdAt)}</td>
+        </tr>
+      `).join('');
+    }
+
+    // بحث فوري
+    searchInput.addEventListener('input', (e) => {
+      const term = e.target.value.toLowerCase().trim();
+      if (!term) {
+        renderTable(allUsers);
+        return;
+      }
+      const filtered = allUsers.filter(u => 
+        (u.fullName?.toLowerCase().includes(term)) ||
+        (u.username?.toLowerCase().includes(term)) ||
+        (u.phone?.includes(term)) ||
+        (u.country?.toLowerCase().includes(term)) ||
+        (getCountry(u.country)?.toLowerCase().includes(term))
+      );
+      showMessage(`🔍 ${filtered.length} نتيجة`, 'success');
+      renderTable(filtered);
+    });
+
+    // تحديث
+    refreshBtn.addEventListener('click', () => {
+      showMessage('🔄 جاري التحديث...', 'success');
+      loadUsers();
+    });
+
+    // تحميل عند البدء
+    loadUsers();
+  </script>
+</body>
+</html>
